@@ -5,3 +5,12 @@ dist/
 build/
 *.egg-info/
 .pytest_cache/
+
+# subactor runtime (tracked: .subactor/manifest.json)
+/.worktrees/
+/.subactor/leases/
+/.subactor/sessions/
+/.subactor/recovery/
+/.subactor/receipts/
+/.subactor/cache/
+/.subactor/snapshots/

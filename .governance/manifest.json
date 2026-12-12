@@ -1,0 +1,4 @@
+{
+  "schema": "wellmanifest.manifest/v1",
+  "standard": {"id": "wellmanifest/new-project", "version": "0.24.0"}
+}
