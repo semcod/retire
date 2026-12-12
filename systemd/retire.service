@@ -1,0 +1,19 @@
+[Unit]
+Description=Retire — doradca zamykania lokalnych usług (Portal Hub + oqllm)
+After=network-online.target portalhub.service
+Wants=portalhub.service
+
+[Service]
+Type=simple
+Environment=RETIRE_PORT=18881
+Environment=RETIRE_BIND=0.0.0.0
+Environment=RETIRE_PORTALHUB=http://127.0.0.1:18880
+Environment=RETIRE_OQLLM=http://127.0.0.1:11437
+Environment=RETIRE_LLM_TIMEOUT=25
+Environment=RETIRE_EXECUTE=0
+ExecStart=/home/tom/.local/share/retire/venv/bin/retire serve
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
