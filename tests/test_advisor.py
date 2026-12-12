@@ -48,7 +48,9 @@ def test_llm_overlay_is_recorded_with_its_model():
         return {"ok": True, "model": model or "glm-5.2",
                 "verdicts": {8004: {"verdict": "keep", "confidence": 0.9, "reason": "używana"}}}
 
-    advice = advisor.advise([_row()], ask=fake_ask)
+    advice = advisor.advise([_row()], ask=fake_ask,
+                            health=lambda: {"ok": True, "gateway": "healthy", "error": None},
+                            probe=lambda *a, **k: None)
     candidate = advice["all"][0]
     assert candidate["verdict"] == "keep"
     assert candidate["decidedBy"] == "oqllm:glm-5.2"
@@ -60,7 +62,9 @@ def test_a_broken_gateway_never_blocks_the_answer():
     def failing(rows, *, model=None):
         return {"ok": False, "model": model, "error": "HTTP Error 502: Bad Gateway", "verdicts": {}}
 
-    advice = advisor.advise([_row()], ask=failing)
+    advice = advisor.advise([_row()], ask=failing,
+                            health=lambda: {"ok": True, "gateway": "healthy", "error": None},
+                            probe=lambda *a, **k: None)
     assert advice["llm"]["ok"] is False
     assert "502" in advice["llm"]["error"]
     assert advice["all"][0]["verdict"] == "retire"  # heuristic still decides
@@ -73,3 +77,77 @@ def test_advice_lists_only_candidates_and_counts_everything():
     assert set(advice["counts"]) == {"retire", "watch", "keep"}
     assert sum(advice["counts"].values()) == 2
     assert all(row["verdict"] in {"retire", "watch"} for row in advice["candidates"])
+
+
+def test_choose_model_falls_back_to_a_working_model(monkeypatch):
+    monkeypatch.setattr(advisor, "_PROBE", {"at": 0.0, "ok": False, "model": None,
+                                            "error": None, "tried": [], "gateway": None})
+    calls = []
+
+    def fake_health():
+        return {"ok": True, "gateway": "healthy", "error": None}
+
+    def fake_probe(model, **kwargs):
+        calls.append(model)
+        return "HTTP Error 502: Bad Gateway" if model == advisor.MODEL else None
+
+    picked = advisor.choose_model(now=1000.0, health=fake_health, probe=fake_probe)
+    expected = next(item for item in advisor.FALLBACK_MODELS if item != advisor.MODEL)
+    assert picked["model"] == expected
+    assert calls[0] == advisor.MODEL
+    assert picked["tried"][0]["ok"] is False and picked["tried"][1]["ok"] is True
+
+
+def test_a_broken_gateway_is_not_hammered(monkeypatch):
+    monkeypatch.setattr(advisor, "_PROBE", {"at": 0.0, "ok": False, "model": None,
+                                            "error": None, "tried": [], "gateway": None})
+    probes = []
+
+    def dead_health():
+        return {"ok": False, "gateway": "unreachable", "error": "connection refused"}
+
+    def fake_probe(model, **kwargs):
+        probes.append(model)
+        return "should not be called"
+
+    first = advisor.choose_model(now=1000.0, health=dead_health, probe=fake_probe)
+    assert first["model"] is None
+    assert first["gateway"] == "unreachable"
+    assert probes == []  # a dead gateway is not asked for completions
+    second = advisor.choose_model(now=1100.0, health=dead_health, probe=fake_probe)
+    assert second["cached"] is True
+    assert second["nextProbeAt"] == 1000.0 + advisor.BACKOFF_SECONDS
+
+
+def test_a_working_model_is_remembered(monkeypatch):
+    monkeypatch.setattr(advisor, "_PROBE", {"at": 0.0, "ok": False, "model": None,
+                                            "error": None, "tried": [], "gateway": None})
+    probes = []
+
+    def ok_health():
+        return {"ok": True, "gateway": "healthy", "error": None}
+
+    def ok_probe(model, **kwargs):
+        probes.append(model)
+        return None
+
+    first = advisor.choose_model(now=2000.0, health=ok_health, probe=ok_probe)
+    assert first["model"] == advisor.MODEL
+    second = advisor.choose_model(now=2100.0, health=ok_health, probe=ok_probe)
+    assert second["cached"] is True
+    assert len(probes) == 1  # no second request while the answer is fresh
+
+
+def test_advice_reports_why_no_llm_was_used(monkeypatch):
+    monkeypatch.setattr(advisor, "_PROBE", {"at": 0.0, "ok": False, "model": None,
+                                            "error": None, "tried": [], "gateway": None})
+
+    def dead_health():
+        return {"ok": False, "gateway": "unreachable", "error": "connection refused"}
+
+    advice = advisor.advise([_row()], use_llm=True, health=dead_health,
+                            probe=lambda *a, **k: "x", ask=advisor.ask_oqllm)
+    assert advice["llm"]["ok"] is False
+    assert advice["llm"]["gateway"] == "unreachable"
+    assert "connection refused" in advice["llm"]["error"]
+    assert advice["all"][0]["decidedBy"] == "heuristic"
