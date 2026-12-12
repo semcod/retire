@@ -31,6 +31,27 @@ i miniatury. `retire` tylko z tego czyta (i nigdy nie zamyka nic bez kliknięcia
 3. **Decyzja** — tabela w przeglądarce: szczegóły, zużycie, zdarzenia, miniatura,
    werdykt, powody, checkbox i **kolejność**. Zamknięcie to osobny przycisk.
 
+## Historia decyzji i UriBus
+
+Każde zamknięcie i cofnięcie jest zapisywane w `~/.cache/retire/decisions.jsonl`
+(append-only, limit 500 wpisów, najnowsze pierwsze) **z werdyktami widzianymi w chwili
+decyzji**, aktorem i wynikiem — a także publikowane na magistralę:
+
+```
+LOG URT(at=…) URI(proc://retire/decision/execute)
+    URN_IN(urn:retire:advice:dec-…) URN_OUT(urn:retire:decision:dec-…) STATUS(succeeded)
+```
+
+- `URN_OUT(urn:retire:decision:<id>)` to **klucz łączący** magistralę z lokalnym dziennikiem:
+  magistrala wie, *że* decyzja zapadła, dziennik — *co dokładnie* zawierała;
+- cofnięcie wskazuje origin: `URI(proc://retire/decision/undo) URN_IN(urn:retire:decision:<of>)`;
+- wynik publikacji (`event_id` albo powód błędu) ląduje w tym samym wpisie jako `bus` i jest
+  widoczny w kolumnie „Magistrala” w historii na stronie;
+- martwa magistrala **nigdy nie blokuje ani nie odwraca** decyzji — wpis po prostu mówi
+  `bus: {ok: false, error: …}`; `RETIRE_PUBLISH=0` wyłącza publikację.
+
+API: `GET /api/history?limit=20`, `POST /api/undo {decision?, confirm}`.
+
 ## Uruchomienie
 
 ```bash
