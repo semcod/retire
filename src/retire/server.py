@@ -287,7 +287,7 @@ class Handler(BaseHTTPRequestHandler):
                 "schema": "wellmanifest.retire/history/v1", "path": str(history.PATH),
                 "decisions": history.recent(limit)}, ensure_ascii=False))
             return
-        if self.path.startswith("/api/commands"):
+        if self.path.startswith("/api/candidates"):
             use_llm = "llm=0" not in self.path
             self._send(200, "application/json",
                        json.dumps(candidates(use_llm=use_llm), ensure_ascii=False))
