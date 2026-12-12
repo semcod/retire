@@ -151,3 +151,39 @@ def test_advice_reports_why_no_llm_was_used(monkeypatch):
     assert advice["llm"]["gateway"] == "unreachable"
     assert "connection refused" in advice["llm"]["error"]
     assert advice["all"][0]["decidedBy"] == "heuristic"
+
+
+def test_execute_and_undo_are_logged_with_their_verdicts(monkeypatch, tmp_path):
+    """The audit record is written by the service, not by the human."""
+    import json as _json
+
+    from retire import history, server
+
+    monkeypatch.setattr(history, "PATH", tmp_path / "decisions.jsonl")
+    monkeypatch.setattr(server, "EXECUTE", True)
+    monkeypatch.setattr(server.evidence, "PORTALHUB", "http://127.0.0.1:1")
+
+    def fake_candidates(*, use_llm=False):
+        return {"all": [{"port": 8004, "name": "nlp2dsl worker", "verdict": "retire", "score": 80,
+                         "actions": ["open", "docker-stop", "docker-start"]}], "candidates": [], "counts": {}}
+
+    monkeypatch.setattr(server, "candidates", fake_candidates)
+    sent = []
+
+    def fake_action(port, action):
+        sent.append((port, action))
+        return {"ok": True, "receipt": {"returncode": 0}}
+
+    monkeypatch.setattr(server, "_portalhub_action", fake_action)
+    done = server.execute([8004], confirm=True, actor="10.0.0.5")
+    assert done["ok"] is True
+    assert done["decision"]["decided"][0]["verdict"] == "retire"
+    assert done["decision"]["actor"] == "10.0.0.5"
+    assert sent == [(8004, "docker-stop")]
+
+    reverted = server.undo(None, confirm=True, actor="10.0.0.5")
+    assert reverted["ok"] is True and reverted["undid"] == done["decision"]["id"]
+    assert sent[-1] == (8004, "docker-start")
+    log = [history.recent(10)[1], history.recent(10)[0]]
+    assert [entry["mode"] for entry in log] == ["execute", "undo"]
+    assert log[1]["of"] == log[0]["id"]

@@ -14,7 +14,7 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import __version__, advisor, evidence
+from . import __version__, advisor, evidence, history
 
 PAGE = """<!doctype html><html lang="pl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Retire — co można zamknąć</title>
@@ -51,6 +51,9 @@ input[type=checkbox]{width:15px;height:15px;accent-color:var(--acc)}
 <span class="meta">zaznacz usługi i wpisz kolejność (1 = pierwsza). Ostatnią decyzję podejmuje człowiek.</span></div>
 <table><thead><tr><th></th><th>#</th><th>Podgląd</th><th>Usługa</th><th>Dowody</th><th>Ocena</th><th>Dlaczego</th></tr></thead><tbody id="rows"></tbody></table>
 <div id="log"></div>
+<h2 style="font-size:14px;margin:22px 0 8px">Historia decyzji</h2>
+<div class="bar"><button id="undo" onclick="undoLast()" disabled>Cofnij ostatnie zamknięcie</button><span class="meta">każda decyzja (zamknięcie i cofnięcie) trafia do ~/.cache/retire/decisions.jsonl</span></div>
+<table><thead><tr><th>Czas</th><th>Tryb</th><th>Kto</th><th>Porty</th><th>Werdykty przy decyzji</th><th>Wynik</th></tr></thead><tbody id="hist"></tbody></table>
 </main>
 <script>
 const esc=s=>String(s??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
@@ -72,6 +75,26 @@ function row(r){
     <td>${esc(http)}<div class="meta">${esc(usage||'brak pomiaru')}</div><div class="meta">uribus: ${r.events} zdarzeń${r.lastEventAt?' · '+esc(String(r.lastEventAt).slice(0,19)):''}${r.swapMiB?' · swap '+Math.round(r.swapMiB)+' MiB':''}</div></td>
     <td><span class="v ${esc(r.verdict)}">${esc(r.verdict)}</span><div class="meta">${r.score}/100 · ${r.confidence} · ${esc(r.decidedBy)}</div></td>
     <td><ul class="why">${why}</ul>${llm}</td></tr>`}
+async function loadHistory(){try{const r=await fetch('/api/history?limit=20',{cache:'no-store'});const j=await r.json();
+  const all=j.decisions||[];
+  const rows=all.map(d=>{const ports=(d.ports||[]).join(', ');
+    const verdicts=(d.decided||[]).map(x=>`#${x.port} ${x.verdict}(${x.score})`).join(' · ');
+    const res=(d.results||[]).map(x=>`${x.ok?'✓':'✗'}#${x.port}${x.error?' '+String(x.error).slice(0,30):''}`).join(' · ');
+    const undoOf=d.mode==='undo'&&d.of?` <span class="meta">cofa ${d.of}</span>`:'';
+    return `<tr><td>${esc(d.at)}</td><td><span class="v ${d.mode==='undo'?'watch':'retire'}">${esc(d.mode)}</span>${undoOf}</td><td>${esc(d.actor)}</td><td>${esc(ports)}</td><td class="meta">${esc(verdicts)}</td><td>${esc(res)}</td></tr>`});
+  document.getElementById('hist').innerHTML=rows.join('')||'<tr><td colspan="6" class="meta">brak decyzji — nic jeszcze nie zamknięto</td></tr>';
+  const last=all.find(d=>d.mode==='execute'&&!all.find(u=>u.mode==='undo'&&u.of===d.id));
+  const btn=document.getElementById('undo');
+  btn.disabled=!last||!DATA||!DATA.executeEnabled;
+  btn.dataset.decision=last?last.id:'';
+  btn.textContent=last?`Cofnij ostatnie zamknięcie (${(last.ports||[]).length})`:'Cofnij ostatnie zamknięcie';
+}catch(e){}}
+async function undoLast(){const btn=document.getElementById('undo');
+  if(!confirm('Uruchomić ponownie usługi z ostatniego zamknięcia?'))return;
+  const r=await fetch('/api/undo',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({decision:btn.dataset.decision,confirm:true})});
+  const j=await r.json();const log=document.getElementById('log');log.style.display='block';
+  log.textContent=(j.results||[]).map(x=>`${x.ok?'OK ':'ERR'} #${x.port} ${x.action||''} ${x.error||''}`).join('\\n')||(j.error||'brak');
+  await load();await loadHistory()}
 async function load(withLlm){const url='/api/candidates'+(withLlm?'':'?llm=0');
   const r=await fetch(url,{cache:'no-store'});DATA=await r.json();
   document.getElementById('counts').textContent=DATA.ok?`retire ${DATA.counts.retire} · watch ${DATA.counts.watch} · keep ${DATA.counts.keep}`:'błąd: '+(DATA.error||'');
@@ -90,7 +113,7 @@ async function runSelected(){const picks=[...document.querySelectorAll('tr[data-
   const j=await r.json();const log=document.getElementById('log');log.style.display='block';
   log.textContent=(j.results||[]).map(x=>`${x.ok?'OK ':'ERR'} #${x.port} ${x.name||''} ${x.action||''} ${x.error||''}`).join('\\n')||(j.error||'brak');
   await load()}
-load(false).then(()=>load(true));
+load(false).then(()=>load(true));loadHistory();setInterval(loadHistory,30000);
 setInterval(()=>{load(false).then(()=>load(true))},60000);
 </script></body></html>"""
 
@@ -140,7 +163,23 @@ def _stop_action(row: dict) -> str | None:
     return None
 
 
-def execute(ports: list[int], *, confirm: bool) -> dict:
+def _portalhub_action(port: int, action: str) -> dict:
+    body = json.dumps({"port": port, "action": action, "confirm": True}).encode("utf-8")
+    request = urllib.request.Request(evidence.PORTALHUB.rstrip("/") + "/api/services/action",
+                                     data=body, headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return json.loads(response.read().decode("utf-8"))
+    except urllib.error.URLError as error:
+        try:
+            return json.loads(error.read().decode("utf-8"))
+        except (OSError, ValueError):
+            return {"ok": False, "error": str(error)[:200]}
+    except (OSError, ValueError) as error:
+        return {"ok": False, "error": str(error)[:200]}
+
+
+def execute(ports: list[int], *, confirm: bool, actor: str = "human") -> dict:
     """Close the chosen services in the chosen order through Portal Hub."""
     if not confirm:
         return {"ok": False, "error": "confirm=true jest wymagane"}
@@ -148,6 +187,11 @@ def execute(ports: list[int], *, confirm: bool) -> dict:
         return {"ok": False, "error": "wykonywanie wylaczone (RETIRE_EXECUTE=1)"}
     advice = candidates(use_llm=False)
     by_port = {row["port"]: row for row in advice.get("all") or []}
+    decided = [{"port": port, "order": index + 1,
+                "verdict": (by_port.get(port) or {}).get("verdict"),
+                "score": (by_port.get(port) or {}).get("score"),
+                "name": (by_port.get(port) or {}).get("name")}
+               for index, port in enumerate(ports)]
     results = []
     for port in ports:
         row = by_port.get(port)
@@ -159,19 +203,49 @@ def execute(ports: list[int], *, confirm: bool) -> dict:
             results.append({"port": port, "ok": False, "skipped": True,
                             "error": "brak akcji stop/docker-stop (" + ", ".join(row.get("actions") or []) + ")"})
             continue
-        body = json.dumps({"port": port, "action": action, "confirm": True}).encode("utf-8")
-        request = urllib.request.Request(evidence.PORTALHUB.rstrip("/") + "/api/services/action",
-                                         data=body, headers={"Content-Type": "application/json"})
-        try:
-            with urllib.request.urlopen(request, timeout=30) as response:
-                payload = json.loads(response.read().decode("utf-8"))
-        except (urllib.error.URLError, OSError, ValueError) as error:
-            payload = {"ok": False, "error": str(error)[:200]}
+        payload = _portalhub_action(port, action)
         results.append({"port": port, "name": row.get("name"), "action": action,
                         "ok": bool(payload.get("ok")), "error": payload.get("error"),
-                        "receipt": payload.get("receipt")})
-    return {"ok": all(item.get("ok") for item in results) if results else False,
-            "results": results}
+                        "code": payload.get("code"), "receipt": payload.get("receipt")})
+    ok = all(item.get("ok") for item in results) if results else False
+    entry = history.record("execute", actor=actor, ports=list(ports), decided=decided,
+                           results=results, ok=ok)
+    return {"ok": ok, "results": results, "decision": entry}
+
+
+def undo(decision_id: str | None, *, confirm: bool, actor: str = "human") -> dict:
+    """Reverse the latest execute: start back what was stopped, and log it."""
+    if not confirm:
+        return {"ok": False, "error": "confirm=true jest wymagane"}
+    if not EXECUTE:
+        return {"ok": False, "error": "wykonywanie wylaczone (RETIRE_EXECUTE=1)"}
+    target = None
+    if decision_id:
+        target = next((item for item in history.recent(50) if item.get("id") == decision_id), None)
+    else:
+        target = history.last_execute()
+    if not target:
+        return {"ok": False, "error": "brak decyzji do cofnięcia"}
+    stopped = [item for item in (target.get("results") or []) if item.get("ok")]
+    advice = candidates(use_llm=False)
+    by_port = {row["port"]: row for row in advice.get("all") or []}
+    results = []
+    for item in stopped:
+        port = item.get("port")
+        row = by_port.get(port) or {}
+        action = "start" if "start" in (row.get("actions") or []) else (
+            "docker-start" if "docker-start" in (row.get("actions") or []) else None)
+        if action is None:
+            results.append({"port": port, "ok": False, "skipped": True,
+                            "error": "brak akcji start/docker-start"})
+            continue
+        payload = _portalhub_action(port, action)
+        results.append({"port": port, "action": action, "ok": bool(payload.get("ok")),
+                        "error": payload.get("error"), "code": payload.get("code")})
+    ok = all(item.get("ok") for item in results) if results else False
+    entry = history.record("undo", actor=actor, ports=[item.get("port") for item in stopped],
+                           of=target.get("id"), results=results, ok=ok)
+    return {"ok": ok, "results": results, "undid": target.get("id"), "decision": entry}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -200,7 +274,18 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith("/healthz"):
             self._send(200, "text/plain", "ok\n")
             return
-        if self.path.startswith("/api/candidates"):
+        if self.path.startswith("/api/history"):
+            limit = 20
+            if "limit=" in self.path:
+                try:
+                    limit = max(1, min(int(self.path.split("limit=", 1)[1].split("&")[0]), 100))
+                except ValueError:
+                    limit = 20
+            self._send(200, "application/json", json.dumps({
+                "schema": "wellmanifest.retire/history/v1", "path": str(history.PATH),
+                "decisions": history.recent(limit)}, ensure_ascii=False))
+            return
+        if self.path.startswith("/api/commands"):
             use_llm = "llm=0" not in self.path
             self._send(200, "application/json",
                        json.dumps(candidates(use_llm=use_llm), ensure_ascii=False))
@@ -221,9 +306,15 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             self._send(400, "application/json", json.dumps({"ok": False, "error": "invalid json"}))
             return
+        actor = self.headers.get("X-Retire-Actor") or self.client_address[0]
         if self.path.startswith("/api/execute"):
             ports = [int(port) for port in (payload.get("ports") or []) if str(port).isdigit()]
-            result = execute(ports, confirm=bool(payload.get("confirm")))
+            result = execute(ports, confirm=bool(payload.get("confirm")), actor=actor)
+            self._send(200 if result.get("ok") else 400, "application/json",
+                       json.dumps(result, ensure_ascii=False))
+            return
+        if self.path.startswith("/api/undo"):
+            result = undo(payload.get("decision"), confirm=bool(payload.get("confirm")), actor=actor)
             self._send(200 if result.get("ok") else 400, "application/json",
                        json.dumps(result, ensure_ascii=False))
             return
