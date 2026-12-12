@@ -292,6 +292,9 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, "application/json",
                        json.dumps(candidates(use_llm=use_llm), ensure_ascii=False))
             return
+        if self.path in {"/favicon.ico"}:
+            self._send(204, "image/x-icon", "")
+            return
         if self.path in {"/", "/index.html"}:
             self._send(200, "text/html; charset=utf-8", PAGE)
             return
