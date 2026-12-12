@@ -175,6 +175,13 @@ def test_execute_and_undo_are_logged_with_their_verdicts(monkeypatch, tmp_path):
         return {"ok": True, "receipt": {"returncode": 0}}
 
     monkeypatch.setattr(server, "_portalhub_action", fake_action)
+    published = []
+
+    def fake_publish(entry):
+        published.append(entry["mode"])
+        return {"ok": True, "event_id": "evt-test-%s" % entry["mode"]}
+
+    monkeypatch.setattr(server.publish, "publish", fake_publish)
     done = server.execute([8004], confirm=True, actor="10.0.0.5")
     assert done["ok"] is True
     assert done["decision"]["decided"][0]["verdict"] == "retire"
@@ -187,3 +194,7 @@ def test_execute_and_undo_are_logged_with_their_verdicts(monkeypatch, tmp_path):
     log = [history.recent(10)[1], history.recent(10)[0]]
     assert [entry["mode"] for entry in log] == ["execute", "undo"]
     assert log[1]["of"] == log[0]["id"]
+    # each decision names itself on the bus and keeps the publication outcome
+    assert published == ["execute", "undo"]
+    assert log[0]["bus"]["event_id"] == "evt-test-execute"
+    assert log[1]["bus"]["event_id"] == "evt-test-undo"

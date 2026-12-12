@@ -14,7 +14,7 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import __version__, advisor, evidence, history
+from . import __version__, advisor, evidence, history, publish
 
 PAGE = """<!doctype html><html lang="pl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Retire — co można zamknąć</title>
@@ -53,7 +53,7 @@ input[type=checkbox]{width:15px;height:15px;accent-color:var(--acc)}
 <div id="log"></div>
 <h2 style="font-size:14px;margin:22px 0 8px">Historia decyzji</h2>
 <div class="bar"><button id="undo" onclick="undoLast()" disabled>Cofnij ostatnie zamknięcie</button><span class="meta">każda decyzja (zamknięcie i cofnięcie) trafia do ~/.cache/retire/decisions.jsonl</span></div>
-<table><thead><tr><th>Czas</th><th>Tryb</th><th>Kto</th><th>Porty</th><th>Werdykty przy decyzji</th><th>Wynik</th></tr></thead><tbody id="hist"></tbody></table>
+<table><thead><tr><th>Czas</th><th>Tryb</th><th>Kto</th><th>Porty</th><th>Werdykty przy decyzji</th><th>Wynik</th><th>Magistrala</th></tr></thead><tbody id="hist"></tbody></table>
 </main>
 <script>
 const esc=s=>String(s??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
@@ -81,8 +81,8 @@ async function loadHistory(){try{const r=await fetch('/api/history?limit=20',{ca
     const verdicts=(d.decided||[]).map(x=>`#${x.port} ${x.verdict}(${x.score})`).join(' · ');
     const res=(d.results||[]).map(x=>`${x.ok?'✓':'✗'}#${x.port}${x.error?' '+String(x.error).slice(0,30):''}`).join(' · ');
     const undoOf=d.mode==='undo'&&d.of?` <span class="meta">cofa ${d.of}</span>`:'';
-    return `<tr><td>${esc(d.at)}</td><td><span class="v ${d.mode==='undo'?'watch':'retire'}">${esc(d.mode)}</span>${undoOf}</td><td>${esc(d.actor)}</td><td>${esc(ports)}</td><td class="meta">${esc(verdicts)}</td><td>${esc(res)}</td></tr>`});
-  document.getElementById('hist').innerHTML=rows.join('')||'<tr><td colspan="6" class="meta">brak decyzji — nic jeszcze nie zamknięto</td></tr>';
+    return `<tr><td>${esc(d.at)}</td><td><span class="v ${d.mode==='undo'?'watch':'retire'}">${esc(d.mode)}</span>${undoOf}</td><td>${esc(d.actor)}</td><td>${esc(ports)}</td><td class="meta">${esc(verdicts)}</td><td>${esc(res)}</td><td>${d.bus?(d.bus.ok?`<span class="v keep">${esc(d.bus.event_id||'ok')}</span>`:`<span class="v watch" title="${esc(d.bus.error||'')}">${d.bus.skipped?'pominięto':'błąd'}</span>`):'<span class="meta">—</span>'}</td></tr>`});
+  document.getElementById('hist').innerHTML=rows.join('')||'<tr><td colspan="7" class="meta">brak decyzji — nic jeszcze nie zamknięto</td></tr>';
   const last=all.find(d=>d.mode==='execute'&&!all.find(u=>u.mode==='undo'&&u.of===d.id));
   const btn=document.getElementById('undo');
   btn.disabled=!last||!DATA||!DATA.executeEnabled;
@@ -208,8 +208,9 @@ def execute(ports: list[int], *, confirm: bool, actor: str = "human") -> dict:
                         "ok": bool(payload.get("ok")), "error": payload.get("error"),
                         "code": payload.get("code"), "receipt": payload.get("receipt")})
     ok = all(item.get("ok") for item in results) if results else False
-    entry = history.record("execute", actor=actor, ports=list(ports), decided=decided,
-                           results=results, ok=ok)
+    draft = history.draft("execute", actor=actor, ports=list(ports), decided=decided,
+                          results=results, ok=ok)
+    entry = history.record_entry({**draft, "bus": publish.publish(draft)})
     return {"ok": ok, "results": results, "decision": entry}
 
 
@@ -243,8 +244,9 @@ def undo(decision_id: str | None, *, confirm: bool, actor: str = "human") -> dic
         results.append({"port": port, "action": action, "ok": bool(payload.get("ok")),
                         "error": payload.get("error"), "code": payload.get("code")})
     ok = all(item.get("ok") for item in results) if results else False
-    entry = history.record("undo", actor=actor, ports=[item.get("port") for item in stopped],
-                           of=target.get("id"), results=results, ok=ok)
+    draft = history.draft("undo", actor=actor, ports=[item.get("port") for item in stopped],
+                          of=target.get("id"), results=results, ok=ok)
+    entry = history.record_entry({**draft, "bus": publish.publish(draft)})
     return {"ok": ok, "results": results, "undid": target.get("id"), "decision": entry}
 
 

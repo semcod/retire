@@ -22,10 +22,18 @@ def _now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
-def record(mode: str, *, actor: str, ports: list[int], **details) -> dict:
-    """Append one decision; returns the stored record with its id."""
-    entry = {"id": "dec-%s" % uuid.uuid4().hex[:12], "at": _now(), "mode": mode,
-             "actor": actor, "ports": list(ports), **details}
+def draft(mode: str, *, actor: str, ports: list[int], **details) -> dict:
+    """A decision with its id and timestamp, not yet written.
+
+    The id is needed *before* the write, so the bus can name the decision it
+    records and the log can then store the publication outcome next to it.
+    """
+    return {"id": "dec-%s" % uuid.uuid4().hex[:12], "at": _now(), "mode": mode,
+            "actor": actor, "ports": list(ports), **details}
+
+
+def record_entry(entry: dict) -> dict:
+    """Append a prepared decision; returns the stored record."""
     try:
         PATH.parent.mkdir(parents=True, exist_ok=True)
         with PATH.open("a", encoding="utf-8") as handle:
@@ -34,6 +42,11 @@ def record(mode: str, *, actor: str, ports: list[int], **details) -> dict:
     except OSError:
         pass  # the log must never block the decision itself
     return entry
+
+
+def record(mode: str, *, actor: str, ports: list[int], **details) -> dict:
+    """Append one decision; returns the stored record with its id."""
+    return record_entry(draft(mode, actor=actor, ports=ports, **details))
 
 
 def _trim() -> None:
